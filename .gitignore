@@ -162,3 +162,5 @@ docker-data/
 # ===========================
 **/.expo/
 **/node_modules/
+
+src/data/unsorted/
