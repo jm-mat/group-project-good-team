@@ -2,27 +2,38 @@
 Collect labelled training images from the Tapo C200.
 
 Shows the live camera feed next to the 32x32 grayscale image the model
-actually sees. Frames are saved into a staging folder, NOT the training set,
-so they can be reviewed and sorted before being moved into src/data/:
+actually sees.
 
-    0  -> src/captured_frames/unsorted/
-    1  -> src/captured_frames/irrelevant/
-    2  -> src/captured_frames/safe/
-    3  -> src/captured_frames/unsafe/
-    a  -> toggle auto-capture into the last-used folder
+Manual captures go straight into the training class folders:
+
+    1  -> src/data/irrelevant/
+    2  -> src/data/safe/
+    3  -> src/data/unsafe/
+    0  -> src/data/unsorted/
+    a  -> toggle auto-capture
+    d  -> toggle detect-capture (model-triggered, see below)
     q  -> quit
 
-After reviewing, move the images you want to keep into the matching
-src/data/<class>/ folder and re-run train_cnn.py.
+Auto-captures ALWAYS go into src/data/unsorted/. Training ignores that
+folder, so review those images and move the ones worth keeping into the
+matching class folder before re-running training.
 
 Auto-capture saves one frame every --interval seconds and skips frames that
 barely changed since the last save, so leaving it running while someone
 moves around the bed does not fill the folder with duplicates.
 
+Detect-capture runs the model (--model, default v2) on the live feed. When
+it predicts UNSAFE it starts recording, saving a frame every
+--detect-interval seconds, and keeps going until no UNSAFE prediction has
+been seen for --stop-seconds. These frames also go to src/data/unsorted/,
+named tapo_det_*.jpg, because the model may be wrong: its mistakes (false
+alarms and borderline frames) are exactly the frames worth reviewing.
+
 Examples:
 
     python src/software/capture_frames.py
     python src/software/capture_frames.py --auto --interval 0.5
+    python src/software/capture_frames.py --detect --model v2
     python src/software/capture_frames.py --source 0      # laptop webcam
 """
 
@@ -37,10 +48,11 @@ import numpy as np
 from camera_stream import CameraStream
 
 
-# Kept outside src/data so unreviewed frames never end up in training, and
-# so train_cnn.py's check for exactly three class folders is not affected.
-CAPTURE_DIR = Path(__file__).resolve().parent.parent / "captured_frames"
-CLASSES = ["unsorted", "irrelevant", "safe", "unsafe"]
+# Manual captures land directly in the training class folders. Auto-captures
+# go to UNSORTED, which the training scripts skip until images are sorted.
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+UNSORTED = "unsorted"
+CLASSES = [UNSORTED, "irrelevant", "safe", "unsafe"]
 KEY_TO_CLASS = {
     ord("0"): "unsorted",
     ord("1"): "irrelevant",
@@ -61,12 +73,8 @@ def parse_args():
         help="Tapo stream. stream1 is full quality (default)."
     )
     parser.add_argument(
-        "--out", type=Path, default=CAPTURE_DIR,
-        help=f"Folder to save captures into (default {CAPTURE_DIR})."
-    )
-    parser.add_argument(
-        "--label", choices=CLASSES, default="unsorted",
-        help="Folder used by auto-capture (default unsorted)."
+        "--out", type=Path, default=DATA_DIR,
+        help=f"Dataset folder holding the class folders (default {DATA_DIR})."
     )
     parser.add_argument(
         "--auto", action="store_true",
@@ -86,7 +94,77 @@ def parse_args():
         help="Downscale saved images to this width to keep the dataset "
              "small (default 640, 0 keeps full resolution)."
     )
+    parser.add_argument(
+        "--detect", action="store_true",
+        help="Start with detect-capture enabled (record while the model "
+             "predicts UNSAFE)."
+    )
+    parser.add_argument(
+        "--model", default="v2",
+        help="Model for detect-capture: v1, v2, or a .h5 path (default v2)."
+    )
+    parser.add_argument(
+        "--detect-interval", type=float, default=0.25,
+        help="Seconds between frames saved while recording (default 0.25)."
+    )
+    parser.add_argument(
+        "--stop-seconds", type=float, default=1.0,
+        help="Stop recording after this many seconds without an UNSAFE "
+             "prediction (default 1.0)."
+    )
     return parser.parse_args()
+
+
+class UnsafeDetector:
+    """
+    Runs the classifier on live frames and decides when to record.
+
+    Recording starts on an UNSAFE prediction and stops once no UNSAFE
+    prediction has been seen for stop_seconds, so a single misread frame
+    in the middle of an event does not split it into two recordings.
+    """
+
+    def __init__(self, model_arg, stop_seconds):
+        # Imported here so TensorFlow only loads when detection is used.
+        import predictcamera
+        from tensorflow import keras
+
+        self._pc = predictcamera
+        path = predictcamera.resolve_model(model_arg)
+        print(f"Loading detection model {path.name}...")
+        self.model = keras.models.load_model(path, compile=False)
+        self.name = model_arg
+        self.stop_seconds = stop_seconds
+        self.prediction = None
+        self.unsafe_prob = 0.0
+        self.recording = False
+        self.last_unsafe = 0.0
+
+    def update(self, frame, now):
+        """Classify one frame and update the recording state."""
+
+        logits = self.model(self._pc.preprocess(frame), training=False)
+        probs = self._pc.softmax(np.asarray(logits)[0])
+        self.prediction = self._pc.CLASSES[int(np.argmax(probs))]
+        self.unsafe_prob = float(probs[2])
+        return self.update_state(self.prediction == "UNSAFE", now)
+
+    def update_state(self, is_unsafe, now):
+        """Returns "start", "stop" or None when the recording state changes."""
+
+        if is_unsafe:
+            self.last_unsafe = now
+            if not self.recording:
+                self.recording = True
+                return "start"
+        elif self.recording and now - self.last_unsafe >= self.stop_seconds:
+            self.recording = False
+            return "stop"
+        return None
+
+    def reset(self):
+        self.recording = False
+        self.prediction = None
 
 
 def model_view(frame):
@@ -96,7 +174,7 @@ def model_view(frame):
     return cv2.resize(gray, (MODEL_SIZE, MODEL_SIZE))
 
 
-def save_frame(frame, label, out_dir, max_width):
+def save_frame(frame, label, out_dir, max_width, prefix="tapo"):
     folder = out_dir / label
     folder.mkdir(parents=True, exist_ok=True)
 
@@ -108,7 +186,7 @@ def save_frame(frame, label, out_dir, max_width):
             interpolation=cv2.INTER_AREA
         )
 
-    name = datetime.now().strftime("tapo_%Y%m%d_%H%M%S_%f.jpg")
+    name = datetime.now().strftime(f"{prefix}_%Y%m%d_%H%M%S_%f.jpg")
     path = folder / name
 
     if not cv2.imwrite(str(path), frame, [cv2.IMWRITE_JPEG_QUALITY, 92]):
@@ -127,7 +205,8 @@ def count_images(out_dir):
     }
 
 
-def draw_overlay(frame, small, label, auto, counts, flash):
+def draw_overlay(frame, small, auto, counts, flash, detector=None,
+                 detect=False):
     h, w = frame.shape[:2]
     display = frame.copy()
 
@@ -140,20 +219,40 @@ def draw_overlay(frame, small, label, auto, counts, flash):
     display[10:10 + preview_size, w - preview_size - 10:w - 10] = preview
 
     lines = [
-        "0 unsorted  1 irrelevant  2 safe  3 unsafe  a auto  q quit",
-        f"auto: {'ON' if auto else 'off'} -> {label}",
+        "0 unsorted  1 irrelevant  2 safe  3 unsafe  a auto  d detect  q quit",
+        f"auto: {'ON' if auto else 'off'} -> {UNSORTED}",
         "  ".join(f"{k}: {v}" for k, v in counts.items()),
     ]
 
+    if detect and detector is not None:
+        status = (
+            f"detect ({detector.name}): {detector.prediction or '...'} "
+            f"unsafe {detector.unsafe_prob:.2f}"
+        )
+        if detector.recording:
+            status += "  ** RECORDING **"
+        lines.insert(2, status)
+    else:
+        lines.insert(2, "detect: off")
+
     if flash:
         lines.append(flash)
+
+    recording = detect and detector is not None and detector.recording
+    color = (0, 0, 255) if recording else (
+        (0, 165, 255) if auto else (0, 255, 0)
+    )
 
     for i, text in enumerate(lines):
         y = 30 + i * 28
         cv2.putText(display, text, (12, y), cv2.FONT_HERSHEY_SIMPLEX,
                     0.7, (0, 0, 0), 4)
         cv2.putText(display, text, (12, y), cv2.FONT_HERSHEY_SIMPLEX,
-                    0.7, (0, 255, 0) if not auto else (0, 165, 255), 2)
+                    0.7, color, 2)
+
+    # Red border while detect-capture is recording.
+    if recording:
+        cv2.rectangle(display, (0, 0), (w - 1, h - 1), (0, 0, 255), 8)
 
     # Fit very large frames on screen.
     if w > 1280:
@@ -167,39 +266,82 @@ def main():
     args = parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
-    label = args.label
     auto = args.auto
     counts = count_images(args.out)
     last_saved_small = None
     last_auto_time = 0.0
+    last_detect_save = 0.0
     flash, flash_until = "", 0.0
+
+    detect = args.detect
+    detector = UnsafeDetector(args.model, args.stop_seconds) if detect else None
 
     with CameraStream(args.source, stream=args.stream) as cam:
         print(f"Connected to {cam.display_name}")
         print(f"Saving into {args.out}")
 
         last_id = None
+        frame = small = None
 
         while cam.running:
-            last_id, frame = cam.read(last_id)
+            # Check for a new frame without blocking, so the window keeps
+            # handling key presses between camera frames.
+            new_id, new_frame = cam.read(last_id, timeout=0.01)
+
+            is_new = new_frame is not None
+
+            if is_new:
+                last_id, frame = new_id, new_frame
+                small = model_view(frame)
+
+            # Give the window time to process keyboard events every loop.
+            key = cv2.waitKey(15) & 0xFF
+
+            if key != 255:
+                print(f"[key] {chr(key)!r} ({key})")
 
             if frame is None:
                 continue
 
-            small = model_view(frame)
             now = time.time()
             to_save = None
-
-            key = cv2.waitKey(1) & 0xFF
 
             if key == ord("q"):
                 break
             if key == ord("a"):
                 auto = not auto
                 last_auto_time = 0.0
+            elif key == ord("d"):
+                detect = not detect
+                if detect and detector is None:
+                    # First use: loading TensorFlow takes a few seconds.
+                    detector = UnsafeDetector(args.model, args.stop_seconds)
+                if detector is not None:
+                    detector.reset()
+                print(f"[detect] {'ON' if detect else 'off'}")
             elif key in KEY_TO_CLASS:
-                label = KEY_TO_CLASS[key]
-                to_save = label
+                to_save = KEY_TO_CLASS[key]
+
+            # Detect-capture: classify each new frame; while recording, save
+            # one every --detect-interval seconds (skipping near-duplicates).
+            det_save = False
+            if detect and detector is not None and is_new:
+                change = detector.update(frame, now)
+                if change:
+                    stamp = datetime.now().strftime("%H:%M:%S")
+                    word = "started" if change == "start" else "stopped"
+                    print(f"[{stamp}] [detect] recording {word}")
+                if (detector.recording and to_save is None
+                        and now - last_detect_save >= args.detect_interval):
+                    last_detect_save = now
+                    det_save = (
+                        last_saved_small is None
+                        or args.min_change <= 0
+                        or np.mean(cv2.absdiff(small, last_saved_small))
+                        >= args.min_change
+                    )
+                    if det_save:
+                        to_save = UNSORTED
 
             if auto and to_save is None and now - last_auto_time >= args.interval:
                 last_auto_time = now
@@ -210,10 +352,13 @@ def main():
                     >= args.min_change
                 )
                 if changed:
-                    to_save = label
+                    to_save = UNSORTED
 
             if to_save:
-                path = save_frame(frame, to_save, args.out, args.max_width)
+                path = save_frame(
+                    frame, to_save, args.out, args.max_width,
+                    prefix="tapo_det" if det_save else "tapo",
+                )
                 counts[to_save] += 1
                 last_saved_small = small
                 flash, flash_until = f"saved {to_save}/{path.name}", now + 1.0
@@ -224,7 +369,8 @@ def main():
 
             cv2.imshow(
                 "Capture training frames",
-                draw_overlay(frame, small, label, auto, counts, flash)
+                draw_overlay(frame, small, auto, counts, flash,
+                             detector, detect)
             )
 
     cv2.destroyAllWindows()
