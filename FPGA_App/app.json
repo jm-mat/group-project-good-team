@@ -34,6 +34,20 @@
           "imageWidth": 76
         }
       ],
+      [
+        "expo-notifications",
+        {
+          "sounds": [
+            "./assets/sounds/metal_gear.wav",
+            "./assets/sounds/red_alert.wav",
+            "./assets/sounds/old_phone.wav",
+            "./assets/sounds/google_alert.wav",
+            "./assets/sounds/suspicious.wav",
+            "./assets/sounds/emergency.wav",
+            "./assets/sounds/nuclear_bomb.wav"
+          ]
+        }
+      ],
       "expo-font",
       "expo-image",
       "expo-status-bar",
