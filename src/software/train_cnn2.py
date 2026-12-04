@@ -1,10 +1,11 @@
 """
 Train a small image classifier for bed fall detection, sized for a Basys-3 FPGA.
 
-Output index order (alphabetical, set by the folder names in DATA_DIR):
-    0 = irrelevant, 1 = safe, 2 = unsafe
+Two output classes:
+    0 = safe, 1 = unsafe
 
-The FPGA should pick the class with the largest of the three output scores.
+These match the data/safe and data/unsafe folders. Anything that is not
+unsafe, including an empty bed, is safe.
 """
 
 import math
@@ -24,7 +25,7 @@ BATCH_SIZE = 32
 VALIDATION_SPLIT = 0.2   # Fraction of images held out to measure real accuracy.
 SEED = 42                # Fixed seed so the train/validation split is repeatable.
 
-MAX_EPOCHS = 200         # Upper limit; early stopping normally ends training sooner.
+MAX_EPOCHS = 400         # Upper limit; early stopping normally ends training sooner.
 EARLY_STOP_PATIENCE = 25  # Validation set is small and noisy; give it time.
 
 # Random flips/rotation/zoom/brightness/contrast/noise on training images.
@@ -40,7 +41,7 @@ MODEL_VARIANT = "conv"
 
 # Extra multiplier on the "unsafe" class weight. Values above 1.0 make the
 # model favor catching falls over avoiding false alarms.
-UNSAFE_EXTRA_WEIGHT = 1.0
+UNSAFE_EXTRA_WEIGHT = 1.5
 
 # Bit width used to simulate fixed-point weights as they would be on the FPGA.
 WEIGHT_BITS = 8
@@ -52,7 +53,7 @@ DATA_DIR = SOFTWARE_DIR.parent / "data"
 # here once this model is chosen.
 MODEL_PATH = SOFTWARE_DIR / "cnn_bed_fall_detection_v2.h5"
 
-EXPECTED_CLASSES = ["irrelevant", "safe", "unsafe"]
+EXPECTED_CLASSES = ["safe", "unsafe"]
 NUM_CLASSES = len(EXPECTED_CLASSES)
 AUTOTUNE = tf.data.AUTOTUNE
 
@@ -86,8 +87,7 @@ def load_datasets():
     train_ds = keras.utils.image_dataset_from_directory(subset="training", **common)
     val_ds = keras.utils.image_dataset_from_directory(subset="validation", **common)
 
-    # Folder names become class names, in alphabetical order. The FPGA code
-    # relies on this exact order, so it must match.
+    # Folder order sets the output index, so it must match.
     if list(train_ds.class_names) != EXPECTED_CLASSES:
         raise ValueError(
             "Dataset class folders are incorrect.\n"
@@ -204,7 +204,7 @@ def make_conv_model():
             layers.MaxPooling2D(pool_size=4),                     # -> 7x7x8 = 392 values
             layers.Flatten(),
             layers.Dense(16, activation="relu"),                  # 6,288 weights
-            layers.Dense(NUM_CLASSES),                            # 51 weights, raw scores (logits)
+            layers.Dense(NUM_CLASSES),                            # 34 weights, raw scores (logits)
         ],
         name="bed_fall_conv",
     )
@@ -219,7 +219,7 @@ def make_dense_model():
             layers.Flatten(),
             layers.Dense(16, activation="relu"),                  # 4,112 weights
             layers.Dense(8, activation="relu"),                   # 136 weights
-            layers.Dense(NUM_CLASSES),                            # 27 weights, raw scores (logits)
+            layers.Dense(NUM_CLASSES),                            # 18 weights, raw scores (logits)
         ],
         name="bed_fall_dense",
     )

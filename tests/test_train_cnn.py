@@ -6,15 +6,17 @@ DATA_DIR = ROOT / "src" / "data"
 MODEL_PATH = ROOT / "src" / "software" / "cnn_bed_fall_detection.h5"
 
 
-def test_training_dataset_has_three_classes():
-    expected = {"irrelevant", "safe", "unsafe"}
+def test_training_dataset_has_safe_and_unsafe_classes():
+    expected = {"safe", "unsafe"}
     actual = {
         path.name
         for path in DATA_DIR.iterdir()
         if path.is_dir()
     }
 
-    assert actual == expected
+    # Extra folders such as "unsorted" (unreviewed camera captures) are
+    # allowed; training only loads the class folders.
+    assert expected <= actual
 
     for class_name in expected:
         assert list((DATA_DIR / class_name).glob("*"))

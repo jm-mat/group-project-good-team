@@ -164,3 +164,7 @@ docker-data/
 **/node_modules/
 
 src/data/unsorted/
+
+
+# Camera recordings (private)
+recordings/

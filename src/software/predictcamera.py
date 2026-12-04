@@ -1,9 +1,9 @@
 """
 Live bed-safety detection on the Tapo C200 using the Keras model on the PC.
 
-This is the software counterpart of predictfpga.py --source tapo: it runs
-the same 32x32 grayscale model, but on the computer instead of the Basys-3.
-Use it to check model quality on the real camera before going to hardware.
+Runs a 32x32 grayscale model on the computer and reports SAFE or UNSAFE.
+Older three-class models (v1) also work: their IRRELEVANT score counts as
+SAFE.
 
 Examples:
 
@@ -128,8 +128,8 @@ def create_alert_packet(window):
     return (json.dumps(packet) + "\n").encode("utf-8")
 
 
-CLASSES = ["IRRELEVANT", "SAFE", "UNSAFE"]
-COLORS = {"SAFE": (0, 255, 0), "UNSAFE": (0, 0, 255), "IRRELEVANT": (0, 255, 255)}
+CLASSES = ["SAFE", "UNSAFE"]
+COLORS = {"SAFE": (0, 255, 0), "UNSAFE": (0, 0, 255)}
 
 
 def parse_args():
@@ -172,6 +172,21 @@ def softmax(x):
     return e / e.sum()
 
 
+def classify(model, frame, prepare=preprocess):
+    """Return the probabilities [safe, unsafe] for one frame."""
+
+    # Call the model directly; model.predict() has large per-call overhead
+    # for single frames.
+    logits = np.asarray(model(prepare(frame), training=False))[0]
+    probs = softmax(logits)
+
+    if len(probs) == 3:  # irrelevant, safe, unsafe: irrelevant counts as safe
+        return np.array([probs[0] + probs[1], probs[2]])
+    if len(probs) == 2:  # safe, unsafe
+        return probs
+    raise ValueError(f"Expected a 2 or 3 class model, got {len(probs)} outputs.")
+
+
 def main():
     args = parse_args()
 
@@ -203,10 +218,7 @@ def main():
                 continue
 
             started = time.time()
-            # Call the model directly; model.predict() has large per-call
-            # overhead for single frames.
-            logits = model(preprocess(frame), training=False).numpy()[0]
-            probs = softmax(logits)
+            probs = classify(model, frame)
             prediction = CLASSES[int(np.argmax(probs))]
 
             should_alert = window.add(prediction == "UNSAFE")
@@ -236,8 +248,8 @@ def main():
 
             infer_ms = (time.time() - started) * 1000
             text = (
-                f"{prediction} | Irr:{probs[0]:.2f} Safe:{probs[1]:.2f} "
-                f"Unsafe:{probs[2]:.2f} | unsafe {unsafe_pct:.0%} of "
+                f"{prediction} | Safe:{probs[0]:.2f} "
+                f"Unsafe:{probs[1]:.2f} | unsafe {unsafe_pct:.0%} of "
                 f"{covered:.1f}s | {infer_ms:.0f} ms"
             )
             cv2.putText(frame, text, (20, 40), cv2.FONT_HERSHEY_SIMPLEX,

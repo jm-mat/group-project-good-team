@@ -1,3 +1,19 @@
+"""
+Run the SAFE / UNSAFE model on a recorded video.
+
+Every frame is classified, and the alert rule is the same as
+predictcamera.py, timed by the video's own clock, so results do not depend
+on how fast this computer plays the file. The whole video is processed and a
+summary is printed at the end.
+
+Examples:
+
+    python src/software/predictvideo.py                      # pick a file
+    python src/software/predictvideo.py clip.mp4 --no-serial
+    python src/software/predictvideo.py clip.mp4 --no-serial --model v1
+    python src/software/predictvideo.py clip.mp4 --no-serial --speed 0.5
+"""
+
 import os
 
 # Disable TensorFlow CPU optimizations that can produce different numerical
@@ -5,196 +21,70 @@ import os
 os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
 
 from pathlib import Path
-import sys
+import argparse
 import time
 
-import tensorflow as tf
-from tensorflow import keras
 import numpy as np
 import cv2
-from tkinter import Tk
-from tkinter.filedialog import askopenfilename
-import serial
 
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-# Change this to the serial port connected to the ESP32.
+# Serial port connected to the ESP32 alert.
 COM_PORT = "COM5"
 
 # This must match Serial.begin(9600) in the ESP32 sketch.
 BAUD_RATE = 9600
 
-# The model expects 32x32 grayscale images and produces three classes.
-EXPECTED_INPUT_SHAPE = (32, 32, 1)
-CLASSES = ["IRRELEVANT", "SAFE", "UNSAFE"]
-
-# The alert is activated after this many unsafe frames.
-UNSAFE_FRAME_LIMIT = 5
-
-# The trained model is expected to be in the current working directory.
-MODEL_PATH = (
-    Path(__file__).resolve().parent
-    / "cnn_bed_fall_detection.h5"
-)
+# Used when the video file does not report its frame rate.
+FALLBACK_FPS = 30.0
 
 
-# ---------------------------------------------------------------------------
-# Select a video file
-# ---------------------------------------------------------------------------
-# Create a hidden Tkinter window so only the file-selection dialog is shown.
-root = Tk()
-root.withdraw()
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("video", nargs="?", type=Path,
+                        help="Video file. A file picker opens if omitted.")
+    parser.add_argument("--model", default="v2",
+                        help="v2 (default), v1, or a path to a .h5 file.")
+    parser.add_argument("--alert-seconds", type=float, default=None,
+                        help="Same meaning and default as predictcamera.py.")
+    parser.add_argument("--alert-fraction", type=float, default=None,
+                        help="Same meaning and default as predictcamera.py.")
+    parser.add_argument("--no-serial", action="store_true",
+                        help="Do not use the ESP32 (no hardware needed).")
+    parser.add_argument("--no-display", action="store_true",
+                        help="Process without showing the video window.")
+    parser.add_argument("--speed", type=float, default=1.0,
+                        help="Playback speed: 1 is the video's own speed "
+                             "(default), 0.5 is half speed.")
+    args = parser.parse_args()
 
-video_path = askopenfilename(
-    title="Select a video file",
-    filetypes=[
-        ("MP4 files", "*.mp4"),
-        ("Video files", "*.avi *.mov *.mkv"),
-        ("All files", "*.*")
-    ]
-)
+    if args.speed <= 0:
+        parser.error("--speed must be greater than 0")
 
-# Close the hidden Tkinter window after the dialog finishes.
-root.destroy()
+    return args
 
-# Stop safely if the user cancels the file-selection dialog.
-if not video_path:
-    print("No file selected. Exiting.")
-    raise SystemExit(0)
 
-video_path = Path(video_path)
+def pick_video():
+    """Ask for a video file with a file dialog."""
 
-# Confirm that the selected path refers to a real file.
-if not video_path.is_file():
-    raise FileNotFoundError(
-        f"The selected video does not exist: {video_path}"
+    from tkinter import Tk
+    from tkinter.filedialog import askopenfilename
+
+    root = Tk()
+    root.withdraw()
+    path = askopenfilename(
+        title="Select a video file",
+        filetypes=[
+            ("MP4 files", "*.mp4"),
+            ("Video files", "*.avi *.mov *.mkv"),
+            ("All files", "*.*")
+        ]
     )
+    root.destroy()
 
-print("Selected video:", video_path)
-
-
-# ---------------------------------------------------------------------------
-# Validate serial-port configuration
-# ---------------------------------------------------------------------------
-# These checks catch configuration mistakes before opening the serial port.
-if not COM_PORT:
-    raise ValueError("COM_PORT cannot be empty.")
-
-if not isinstance(BAUD_RATE, int) or BAUD_RATE <= 0:
-    raise ValueError(
-        f"BAUD_RATE must be a positive integer, got {BAUD_RATE}."
-    )
-
-
-# ---------------------------------------------------------------------------
-# Load and validate the trained model
-# ---------------------------------------------------------------------------
-if not MODEL_PATH.is_file():
-    raise FileNotFoundError(
-        f"Model file was not found: {MODEL_PATH}\n"
-        "Place cnn_bed_fall_detection.h5 in the current directory."
-    )
-
-print("Loading model...")
-
-try:
-    model = keras.models.load_model(
-        MODEL_PATH,
-        compile=False
-    )
-except Exception as error:
-    raise RuntimeError(
-        f"Unable to load model '{MODEL_PATH}': {error}"
-    ) from error
-
-print("Model loaded.")
-
-# Confirm that the model input matches the preprocessing function.
-actual_input_shape = tuple(model.input_shape[1:])
-
-if actual_input_shape != EXPECTED_INPUT_SHAPE:
-    raise ValueError(
-        "Model input shape does not match the expected shape.\n"
-        f"Expected: {EXPECTED_INPUT_SHAPE}\n"
-        f"Found:    {actual_input_shape}"
-    )
-
-# Confirm that the model has one output for every classification label.
-if model.output_shape[-1] != len(CLASSES):
-    raise ValueError(
-        "Model output count does not match the class list.\n"
-        f"Expected: {len(CLASSES)} outputs\n"
-        f"Found:    {model.output_shape[-1]} outputs"
-    )
-
-
-# ---------------------------------------------------------------------------
-# Open the ESP32 serial connection
-# ---------------------------------------------------------------------------
-ser = None
-
-try:
-    ser = serial.Serial(
-        COM_PORT,
-        BAUD_RATE,
-        timeout=1,
-        dsrdtr=False,  # Prevent DSR/DTR from resetting the ESP32.
-        rtscts=False   # Disable hardware RTS/CTS flow control.
-    )
-
-    # Explicitly keep these control lines inactive so opening the port does
-    # not unintentionally reset the ESP32.
-    ser.dtr = False
-    ser.rts = False
-
-    # Allow the ESP32 to finish resetting and initialize its serial interface.
-    time.sleep(2)
-
-    print(f"Serial connection opened on {COM_PORT} at {BAUD_RATE} baud.")
-
-except serial.SerialException as error:
-    raise RuntimeError(
-        f"Unable to open serial port '{COM_PORT}'. "
-        "Check the port name, USB connection, and whether another program "
-        f"is already using the port. Details: {error}"
-    ) from error
-
-
-# ---------------------------------------------------------------------------
-# Send an alert command to the ESP32
-# ---------------------------------------------------------------------------
-def send_alert(state: bool):
-    """
-    Send one byte to control the ESP32 alert.
-
-    The ESP32 sketch interprets:
-        b'1' as alert ON
-        b'0' as alert OFF
-    """
-
-    if ser is None or not ser.is_open:
-        raise RuntimeError(
-            "Cannot send an alert because the serial port is not open."
-        )
-
-    command = b"1" if state else b"0"
-
-    # Confirm that exactly one command byte is written.
-    bytes_written = ser.write(command)
-
-    if bytes_written != 1:
-        raise IOError(
-            f"Expected to write one alert byte, wrote {bytes_written}."
-        )
-
-    # Force the command to leave the host serial buffer immediately.
-    ser.flush()
-
-    print(
-        f"[Serial] Sent alert {'ON' if state else 'OFF'}"
-    )
+    return Path(path) if path else None
 
 
 # ---------------------------------------------------------------------------
@@ -202,192 +92,197 @@ def send_alert(state: bool):
 # ---------------------------------------------------------------------------
 def preprocess_frame(frame):
     """
-    Convert one OpenCV BGR frame into a validated model input tensor.
+    Convert one OpenCV BGR frame into a model input tensor (1, 32, 32, 1).
 
-    Returned shape:
-        (1, 32, 32, 1)
-
-    The tensor contains one grayscale image, one batch dimension, and one
-    grayscale channel dimension.
+    Matches train_cnn2.py and predictcamera.py.
     """
 
     if frame is None:
         raise ValueError("Received an empty video frame.")
 
-    # A normal OpenCV color frame has height, width, and three BGR channels.
     if frame.ndim != 3 or frame.shape[2] != 3:
         raise ValueError(
             f"Expected a BGR frame with shape (height, width, 3), "
             f"got {frame.shape}."
         )
 
-    # Convert the color frame to one grayscale channel.
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
 
-    # Resize to the same resolution used during model training.
-    resized = cv2.resize(gray, (32, 32))
+    # INTER_AREA matches interpolation="area" in train_cnn2.py.
+    resized = cv2.resize(gray, (32, 32), interpolation=cv2.INTER_AREA)
+    normalized = resized.astype("float32") / 255.0
 
-    # Convert pixels to floating point values before normalization.
-    normalized = resized.astype("float32")
-
-    if not np.all(np.isfinite(normalized)):
-        raise ValueError(
-            "The frame contains NaN or infinite pixel values."
-        )
-
-    if np.min(normalized) < 0 or np.max(normalized) > 255:
-        raise ValueError(
-            "Frame pixel values are outside the expected range [0, 255]."
-        )
-
-    # Match the normalization used by train_cnn.py.
-    normalized = normalized / 255.0
-
-    if not np.all(np.isfinite(normalized)):
-        raise ValueError(
-            "Normalized frame contains NaN or infinite values."
-        )
-
-    if np.min(normalized) < 0.0 or np.max(normalized) > 1.0:
-        raise ValueError(
-            "Normalized frame values are outside the expected range [0, 1]."
-        )
-
-    # Add a batch dimension and a grayscale-channel dimension.
-    input_tensor = np.expand_dims(normalized, axis=(0, -1))
-
-    if input_tensor.shape != (1, 32, 32, 1):
-        raise ValueError(
-            "Preprocessed frame has an unexpected shape.\n"
-            f"Expected: {(1, 32, 32, 1)}\n"
-            f"Found:    {input_tensor.shape}"
-        )
-
-    return input_tensor
+    return np.expand_dims(normalized, axis=(0, -1))
 
 
 # ---------------------------------------------------------------------------
-# Open the video
+# ESP32 alert
 # ---------------------------------------------------------------------------
-cap = cv2.VideoCapture(str(video_path))
+def open_esp32():
+    """Open the serial connection to the ESP32."""
 
-if not cap.isOpened():
-    raise RuntimeError(
-        f"OpenCV could not open the video file: {video_path}"
+    import serial
+
+    try:
+        ser = serial.Serial(
+            COM_PORT,
+            BAUD_RATE,
+            timeout=1,
+            dsrdtr=False,  # Prevent DSR/DTR from resetting the ESP32.
+            rtscts=False
+        )
+    except serial.SerialException as error:
+        raise RuntimeError(
+            f"Unable to open serial port '{COM_PORT}'. Check the port and USB "
+            "connection, or run with --no-serial. "
+            f"Details: {error}"
+        ) from error
+
+    ser.dtr = False
+    ser.rts = False
+
+    # Allow the ESP32 to finish initializing its serial interface.
+    time.sleep(2)
+    print(f"Serial connection opened on {COM_PORT} at {BAUD_RATE} baud.")
+
+    return ser
+
+
+def send_alert(ser, state: bool):
+    """Send b'1' (alert ON) or b'0' (alert OFF) to the ESP32."""
+
+    if ser.write(b"1" if state else b"0") != 1:
+        raise IOError("Could not write the alert byte.")
+
+    ser.flush()
+    print(f"[Serial] Sent alert {'ON' if state else 'OFF'}")
+
+
+def video_time(seconds):
+    """Format a position in the video as mm:ss.s."""
+
+    minutes, rest = divmod(seconds, 60)
+    return f"{int(minutes):02d}:{rest:04.1f}"
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+def main():
+    args = parse_args()
+
+    video_path = args.video or pick_video()
+
+    if video_path is None:
+        print("No file selected. Exiting.")
+        return
+
+    if not video_path.is_file():
+        raise FileNotFoundError(f"The video does not exist: {video_path}")
+
+    # Imported here because TensorFlow takes a few seconds to load.
+    from tensorflow import keras
+    import predictcamera as pc
+
+    model_path = pc.resolve_model(args.model)
+    print(f"Video: {video_path}")
+    print(f"Loading model {model_path.name}...")
+    model = keras.models.load_model(model_path, compile=False)
+
+    window = pc.UnsafeWindow(
+        pc.ALERT_SECONDS if args.alert_seconds is None else args.alert_seconds,
+        pc.ALERT_FRACTION if args.alert_fraction is None
+        else args.alert_fraction,
     )
+    print(f"Alert rule: {window.fraction:.0%} of frames UNSAFE over "
+          f"{window.seconds:g} s")
+
+    cap = cv2.VideoCapture(str(video_path))
+
+    if not cap.isOpened():
+        raise RuntimeError(f"OpenCV could not open the video: {video_path}")
+
+    fps = cap.get(cv2.CAP_PROP_FPS)
+
+    if not fps or fps <= 0:
+        fps = FALLBACK_FPS
+        print(f"Video reports no frame rate; assuming {fps:g} fps.")
+
+    ser = None
+    frames = unsafe_frames = 0
+    alerts = []
+
+    try:
+        if not args.no_serial:
+            ser = open_esp32()
+
+        # When the next frame is due on screen.
+        next_frame_at = time.monotonic()
+
+        while True:
+            ret, frame = cap.read()
+
+            if not ret:
+                break
+
+            now = frames / fps
+            frames += 1
+
+            probs = pc.classify(model, frame, preprocess_frame)
+            prediction = pc.CLASSES[int(np.argmax(probs))]
+            unsafe_frames += prediction == "UNSAFE"
+
+            if window.add(prediction == "UNSAFE", now):
+                alerts.append(now)
+                print(f"[{video_time(now)}] [ALERT] "
+                      f"{window.unsafe_fraction():.0%} of frames UNSAFE")
+
+                # One alert command per run; later alerts are only logged.
+                if ser is not None and len(alerts) == 1:
+                    send_alert(ser, True)
+
+                window.clear()
+
+            if args.no_display:
+                continue
+
+            text = (f"{prediction} | Safe:{probs[0]:.2f} "
+                    f"Unsafe:{probs[1]:.2f} | {video_time(now)}")
+            cv2.putText(frame, text, (20, 40), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.7, (0, 0, 0), 4)
+            cv2.putText(frame, text, (20, 40), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.7, pc.COLORS[prediction], 2)
+            cv2.imshow("Bed Safety Detection", frame)
+
+            # Wait out the rest of this frame's time so playback is not
+            # faster than requested. waitKey(0) would pause, so use >= 1 ms.
+            next_frame_at += 1.0 / (fps * args.speed)
+            delay = next_frame_at - time.monotonic()
+
+            if delay < 0:  # Running behind: do not rush to catch up.
+                next_frame_at = time.monotonic()
+
+            if cv2.waitKey(max(1, int(delay * 1000))) & 0xFF == ord("q"):
+                print("Processing stopped by user.")
+                break
+
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
+
+        if ser is not None and ser.is_open:
+            ser.close()
+            print("Serial connection closed.")
+
+    if frames == 0:
+        print("No frames could be read from the video.")
+        return
+
+    print(f"\nFrames processed: {frames} ({video_time(frames / fps)} of video)")
+    print(f"UNSAFE frames:    {unsafe_frames} ({unsafe_frames / frames:.0%})")
+    print(f"Alerts:           {len(alerts)}"
+          + (f" at {', '.join(map(video_time, alerts))}" if alerts else ""))
 
 
-# ---------------------------------------------------------------------------
-# Process video frames
-# ---------------------------------------------------------------------------
-print("Starting video processing...")
-
-unsafe_num = 0
-
-try:
-    while True:
-        # Read one frame from the video.
-        ret, frame = cap.read()
-
-        # ret is False when the video ends or a frame cannot be decoded.
-        if not ret:
-            print("End of video.")
-            break
-
-        # Convert the frame into the model's expected tensor format.
-        input_tensor = preprocess_frame(frame)
-
-        # The final Dense layer in train_cnn.py produces logits rather than
-        # probabilities, so convert the output with softmax.
-        logits = model.predict(
-            input_tensor,
-            verbose=0
-        )
-
-        if logits.shape != (1, len(CLASSES)):
-            raise ValueError(
-                "Model returned an unexpected output shape.\n"
-                f"Expected: {(1, len(CLASSES))}\n"
-                f"Found:    {logits.shape}"
-            )
-
-        if not np.all(np.isfinite(logits)):
-            raise ValueError(
-                "Model output contains NaN or infinite values."
-            )
-
-        # Convert the three logits into probabilities between 0 and 1.
-        probabilities = tf.nn.softmax(logits[0]).numpy()
-
-        if not np.isclose(np.sum(probabilities), 1.0, atol=1e-5):
-            raise ValueError(
-                "Model probabilities do not sum to approximately 1."
-            )
-
-        # Select the class with the largest probability.
-        prediction_index = int(np.argmax(probabilities))
-        prediction = CLASSES[prediction_index]
-
-        irr, safe, unsafe = probabilities
-
-        # Count unsafe frames toward the alert threshold.
-        if prediction == "UNSAFE":
-            unsafe_num += 1
-
-        text = (
-            f"{prediction} | "
-            f"Irr:{irr:.2f} "
-            f"Safe:{safe:.2f} "
-            f"Unsafe:{unsafe:.2f}"
-        )
-
-        # Use a different display color for each classification.
-        if prediction == "SAFE":
-            color = (0, 255, 0)       # Green
-        elif prediction == "UNSAFE":
-            color = (0, 0, 255)       # Red
-        else:
-            color = (0, 255, 255)     # Yellow
-
-        # Display the prediction and probabilities on the video frame.
-        cv2.putText(
-            frame,
-            text,
-            (20, 40),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.8,
-            color,
-            2
-        )
-
-        cv2.imshow("Bed Safety Detection", frame)
-
-        # Allow the user to stop processing by pressing q.
-        if cv2.waitKey(1) & 0xFF == ord("q"):
-            print("Processing stopped by user.")
-            break
-
-        # Activate the ESP32 alert after enough unsafe frames are detected.
-        if unsafe_num >= UNSAFE_FRAME_LIMIT:
-            send_alert(True)
-            print(
-                f"Alert triggered after {unsafe_num} unsafe frames."
-            )
-
-            # Keep the alert active briefly before ending this run.
-            time.sleep(0.5)
-            break
-
-finally:
-    # Always release the video and GUI resources, including when an exception
-    # occurs during inference or serial communication.
-    cap.release()
-    cv2.destroyAllWindows()
-
-    # Close the serial connection if it was successfully opened.
-    if ser is not None and ser.is_open:
-        ser.close()
-        print("Serial connection closed.")
-
-
-print(f"Unsafe Frames: {unsafe_num}")
+if __name__ == "__main__":
+    main()

@@ -7,6 +7,9 @@ from tensorflow.keras import layers
 
 from pathlib import Path
 
+# Same end-of-training report as v2, so the two can be compared.
+from train_cnn2 import collect_predictions, print_report
+
 # The model and training pipeline expect this exact input resolution.
 # Keeping the image size small reduces FPGA resource usage.
 imageSize = (32, 32)
@@ -15,9 +18,9 @@ SOFTWARE_DIR = Path(__file__).resolve().parent
 DATA_DIR = SOFTWARE_DIR.parent / "data"
 MODEL_PATH = SOFTWARE_DIR / "cnn_bed_fall_detection.h5"
 
-# The model produces three output values, so the dataset must contain
-# exactly three class directories.
-expectedClasses = {"irrelevant", "safe", "unsafe"}
+# The model produces two output values (0 = safe, 1 = unsafe), so training
+# uses exactly these two class directories.
+expectedClasses = {"safe", "unsafe"}
 
 # Validate that the training-data directory exists before TensorFlow attempts
 # to load it. This produces a clearer error than a later file-loading failure.
@@ -26,14 +29,27 @@ if not DATA_DIR.is_dir():
         f"Training-data directory was not found: {DATA_DIR}"
 )
 
+# Same stopping rules and train/validation split as train_cnn2.py.
+MAX_EPOCHS = 400
+EARLY_STOP_PATIENCE = 25
+VALIDATION_SPLIT = 0.2
+SEED = 42
+keras.utils.set_random_seed(SEED)
+
 # Load training data from subdirectories inside "data".
 # Each subdirectory represents one classification label.
-train_ds = keras.preprocessing.image_dataset_from_directory(
+train_ds, val_ds = keras.preprocessing.image_dataset_from_directory(
     str(DATA_DIR),
     image_size=imageSize,
     color_mode="grayscale",
     batch_size=32,
-    label_mode="categorical"  # Three classes represented as one-hot labels.
+    label_mode="categorical",  # Two classes represented as one-hot labels.
+    # Load only the class folders, so src/data/unsorted (unreviewed captures
+    # from capture_frames.py) is ignored. Order fixes the output index.
+    class_names=sorted(expectedClasses),
+    validation_split=VALIDATION_SPLIT,
+    subset="both",
+    seed=SEED
 )
 
 # TensorFlow assigns class names from the directory names.
@@ -54,6 +70,9 @@ datasetCardinality = tf.data.experimental.cardinality(train_ds).numpy()
 
 if datasetCardinality == 0:
     raise ValueError("The training dataset is empty.")
+
+if tf.data.experimental.cardinality(val_ds).numpy() == 0:
+    raise ValueError("The validation dataset is empty.")
 
 # Normalize images
 def preprocess(image, label):
@@ -112,6 +131,7 @@ def preprocess(image, label):
 
 # Apply preprocessing to every batch before training.
 train_ds = train_ds.map(preprocess)
+val_ds = val_ds.map(preprocess).cache()
 
 # Inspect one batch to validate the dataset's final shape and label format.
 sampleImages, sampleLabels = next(iter(train_ds.take(1)))
@@ -127,9 +147,9 @@ if tuple(sampleImages.shape[1:]) != (32, 32, 1):
         f"Expected (32, 32, 1), got {tuple(sampleImages.shape[1:])}."
     )
 
-if sampleLabels.shape.rank != 2 or sampleLabels.shape[-1] != 3:
+if sampleLabels.shape.rank != 2 or sampleLabels.shape[-1] != 2:
     raise ValueError(
-        "Labels must use categorical format with three classes. "
+        "Labels must use categorical format with two classes. "
         f"Got label shape {sampleLabels.shape}."
     )
 
@@ -151,8 +171,8 @@ def make_model():
         layers.Dense(8, activation='relu'),
 
         # Produce one logit for each class:
-        # irrelevant, safe, and unsafe.
-        layers.Dense(3)
+        # safe and unsafe.
+        layers.Dense(2)
     ])
 
 
@@ -164,9 +184,9 @@ if model.input_shape != (None, 32, 32, 1):
         f"Unexpected model input shape: {model.input_shape}"
     )
 
-if model.output_shape[-1] != 3:
+if model.output_shape[-1] != 2:
     raise ValueError(
-        f"Expected three model outputs, got {model.output_shape[-1]}"
+        f"Expected two model outputs, got {model.output_shape[-1]}"
     )
 
 # Use categorical crossentropy with logits.
@@ -177,8 +197,29 @@ model.compile(
     metrics=['accuracy']
 )
 
-# Train
-history = model.fit(train_ds, epochs=60)
+# Train until val_loss stops improving, keeping the best epoch's weights.
+callbacks = [
+    keras.callbacks.EarlyStopping(
+        monitor="val_loss",
+        patience=EARLY_STOP_PATIENCE,
+        restore_best_weights=True
+    ),
+    # Halve the learning rate when progress stalls.
+    keras.callbacks.ReduceLROnPlateau(
+        monitor="val_loss",
+        factor=0.5,
+        patience=10,
+        min_lr=1e-5
+    ),
+    keras.callbacks.TerminateOnNaN(),
+]
+
+history = model.fit(
+    train_ds,
+    validation_data=val_ds,
+    epochs=MAX_EPOCHS,
+    callbacks=callbacks
+)
 
 # Validate the recorded training results.
 # Non-finite loss or accuracy usually indicates invalid input data,
@@ -191,6 +232,9 @@ for metricName, metricValues in history.history.items():
         raise ValueError(
             f"Training metric '{metricName}' contains NaN or infinite values."
         )
+
+# Report on images the model did not train on.
+print_report("Validation", *collect_predictions(model, val_ds))
 
 # Save model
 model.save(MODEL_PATH)

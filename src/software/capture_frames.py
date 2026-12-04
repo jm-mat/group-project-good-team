@@ -6,13 +6,15 @@ actually sees.
 
 Manual captures go straight into the training class folders:
 
-    1  -> src/data/irrelevant/
     2  -> src/data/safe/
     3  -> src/data/unsafe/
     0  -> src/data/unsorted/
     a  -> toggle auto-capture
     d  -> toggle detect-capture (model-triggered, see below)
     q  -> quit
+
+Anything that is not unsafe is "safe", including an empty bed or someone
+standing nearby.
 
 Auto-captures ALWAYS go into src/data/unsorted/. Training ignores that
 folder, so review those images and move the ones worth keeping into the
@@ -52,10 +54,9 @@ from camera_stream import CameraStream
 # go to UNSORTED, which the training scripts skip until images are sorted.
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 UNSORTED = "unsorted"
-CLASSES = [UNSORTED, "irrelevant", "safe", "unsafe"]
+CLASSES = [UNSORTED, "safe", "unsafe"]
 KEY_TO_CLASS = {
     ord("0"): "unsorted",
-    ord("1"): "irrelevant",
     ord("2"): "safe",
     ord("3"): "unsafe",
 }
@@ -143,10 +144,9 @@ class UnsafeDetector:
     def update(self, frame, now):
         """Classify one frame and update the recording state."""
 
-        logits = self.model(self._pc.preprocess(frame), training=False)
-        probs = self._pc.softmax(np.asarray(logits)[0])
+        probs = self._pc.classify(self.model, frame)
         self.prediction = self._pc.CLASSES[int(np.argmax(probs))]
-        self.unsafe_prob = float(probs[2])
+        self.unsafe_prob = float(probs[1])
         return self.update_state(self.prediction == "UNSAFE", now)
 
     def update_state(self, is_unsafe, now):
@@ -219,7 +219,7 @@ def draw_overlay(frame, small, auto, counts, flash, detector=None,
     display[10:10 + preview_size, w - preview_size - 10:w - 10] = preview
 
     lines = [
-        "0 unsorted  1 irrelevant  2 safe  3 unsafe  a auto  d detect  q quit",
+        "0 unsorted  2 safe  3 unsafe  a auto  d detect  q quit",
         f"auto: {'ON' if auto else 'off'} -> {UNSORTED}",
         "  ".join(f"{k}: {v}" for k, v in counts.items()),
     ]
