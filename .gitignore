@@ -157,6 +157,23 @@ docker-data/
 *.bak
 *.backup
 
+# HLS generated output
+src/hls/**/solution*/syn/
+src/hls/**/solution*/sim/
+src/hls/**/solution*/impl/
+src/hls/**/.autopilot/
+src/hls/**/.Xil/
+
+# Vivado generated output
+*.jou
+*.log
+*.str
+.Xil/
+.cache/
+.gen/
+*.dcp
+*.bit
+
 # ===========================
 # Project Specific
 # ===========================

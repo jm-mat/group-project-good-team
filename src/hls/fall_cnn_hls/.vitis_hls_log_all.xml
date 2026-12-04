@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<vivadoHLSLog:LogRoot xmlns:vivadoHLSLog="www.xilinx.com/vivadoHLSLog">
+  <errorLogs>
+    <logs>
+      <synLog/>
+      <simLog/>
+      <mgLog/>
+      <packageLog/>
+      <csimLog/>
+    </logs>
+  </errorLogs>
+  <warningLogs>
+    <logs>
+      <synLog/>
+      <simLog>
+        <logs message="WARNING: [IP_Flow 19-4832] The IP name 'fall_cnn_fpext_32ns_64_2_no_dsp_1_ip' you have specified is long. The Windows operating system has path length limitations. It is recommended you use shorter names to reduce the likelihood of issues.&#xD;" projectName="fall_cnn_hls" solutionName="solution1" date="2026-12-03T09:45:17.650-0800" type="Warning"/>
+        <logs message="WARNING: [HLS 200-484] The 'set_directive_top -location' command is deprecated and will be removed in a future release." projectName="fall_cnn_hls" solutionName="solution1" date="2026-12-03T09:44:18.660-0800" type="Warning"/>
+        <logs message="WARNING: [HLS 200-484] The 'set_directive_top -name' command is deprecated and will be removed in a future release." projectName="fall_cnn_hls" solutionName="solution1" date="2026-12-03T09:44:18.644-0800" type="Warning"/>
+        <logs message="WARNING: [HLS 200-2053] The vitis_hls executable is deprecated. Consider using vitis-run --mode hls --tcl&#xD;&#xA;Sourcing Tcl script 'C:/Users/jmmat/Documents/fall_alert_zybo/group-project-test-branch/src/hls/fall_cnn_hls/solution1/cosim.tcl'" projectName="fall_cnn_hls" solutionName="solution1" date="2026-12-03T09:44:16.521-0800" type="Warning"/>
+      </simLog>
+      <mgLog/>
+      <packageLog/>
+      <csimLog>
+        <logs message="WARNING: [HLS 200-484] The 'set_directive_top -location' command is deprecated and will be removed in a future release." projectName="fall_cnn_hls" solutionName="solution1" date="2026-12-03T19:07:16.739-0800" type="Warning"/>
+        <logs message="WARNING: [HLS 200-484] The 'set_directive_top -name' command is deprecated and will be removed in a future release." projectName="fall_cnn_hls" solutionName="solution1" date="2026-12-03T19:07:16.719-0800" type="Warning"/>
+        <logs message="WARNING: [HLS 200-2053] The vitis_hls executable is deprecated. Consider using vitis-run --mode hls --tcl&#xD;&#xA;Sourcing Tcl script 'C:/Users/jmmat/Documents/fall_alert_zybo/group-project-test-branch/src/hls/fall_cnn_hls/solution1/csim.tcl'" projectName="fall_cnn_hls" solutionName="solution1" date="2026-12-03T19:07:14.547-0800" type="Warning"/>
+      </csimLog>
+    </logs>
+  </warningLogs>
+</vivadoHLSLog:LogRoot>
