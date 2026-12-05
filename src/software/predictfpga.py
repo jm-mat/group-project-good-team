@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import os
 import time
 
 from urllib.request import Request, urlopen
@@ -8,15 +9,28 @@ from urllib.error import URLError, HTTPError
 import cv2
 import numpy as np
 import serial
+import torch
 from serial import SerialException
+
+from train_low_light import LowLightEnhancer
 
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 
-# Serial port connected to the FPGA.
-UART_PORT = "COM5"
+SOFTWARE_DIR = Path(__file__).resolve().parent
+LOW_LIGHT_MODEL_PATH = Path(
+    os.environ.get(
+        "LOW_LIGHT_MODEL_PATH",
+        str(SOFTWARE_DIR / "models" / "low_light" / "best_low_light_enhancer.pt"),
+    )
+)
+
+# Serial port connected to the external USB-UART adapter.
+# The adapter must be connected to PMOD JA:
+# adapter TX -> JA1, adapter RX -> JA2, adapter GND -> board GND.
+UART_PORT = os.environ.get("FPGA_UART_PORT", "COM5")
 
 # Must match the baud rate used by the FPGA UART.
 BAUDRATE = 115200
@@ -24,8 +38,12 @@ BAUDRATE = 115200
 # Each frame is converted into a 32x32 grayscale image.
 FRAME_SIZE = 32
 
-# Desired video-processing rate.
-TARGET_FPS = 30
+# The Zybo receives 1024 bytes at 115200 baud before each inference.
+# The UART transfer alone takes about 89 ms, so 7 FPS is a realistic limit.
+TARGET_FPS = 7
+
+# Use the trained low-light model on the laptop before FPGA preprocessing.
+USE_LOW_LIGHT_MODEL = True
 
 # Maximum time to wait for an FPGA response.
 TIMEOUT_SEC = 0.2
@@ -60,7 +78,10 @@ EXPECTED_PACKET_SIZE = FRAME_SIZE * FRAME_SIZE
 # IP address of the computer running server.js.
 #
 # Replace this address if the computer's Wi-Fi IP address changes.
-APP_SERVER_URL = "http://192.168.1.72:50222"
+APP_SERVER_URL = os.environ.get(
+    "FALL_ALERT_SERVER_URL",
+    "http://192.168.1.72:50222",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -71,8 +92,8 @@ def validate_configuration():
     """
     Validate configuration values before opening files or hardware.
 
-    This function is kept separate so that the mock E2E test can import
-    predictfpga.py without opening the video file or serial port.
+    This function is kept separate so helper functions can be imported
+    without opening the video file or serial port.
     """
 
     if not UART_PORT:
@@ -358,6 +379,99 @@ def preprocess_frame(frame):
     return packet
 
 
+def load_low_light_model():
+    """Load the trained laptop-side enhancer and checkpoint metadata."""
+    if not LOW_LIGHT_MODEL_PATH.is_file():
+        raise FileNotFoundError(
+            "Low-light checkpoint was not found:\n"
+            f"{LOW_LIGHT_MODEL_PATH}\n"
+            "Set LOW_LIGHT_MODEL_PATH or copy the checkpoint into "
+            "models/low_light/."
+        )
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    checkpoint = torch.load(
+        LOW_LIGHT_MODEL_PATH,
+        map_location=device,
+        weights_only=False,
+    )
+
+    if checkpoint.get("model_name") != "LowLightEnhancer":
+        raise ValueError(
+            "The checkpoint is not a LowLightEnhancer checkpoint. "
+            f"Found: {checkpoint.get('model_name')!r}"
+        )
+
+    channels = int(checkpoint.get("channels", 40))
+    blocks = int(checkpoint.get("blocks", 8))
+    image_size = int(checkpoint.get("image_size", 64))
+
+    model = LowLightEnhancer(channels=channels, blocks=blocks)
+    model.load_state_dict(checkpoint["model_state_dict"])
+    model.to(device)
+    model.eval()
+
+    print(
+        f"Loaded low-light model: {LOW_LIGHT_MODEL_PATH}\n"
+        f"Enhancer device: {device}\n"
+        f"Enhancer size: {image_size}x{image_size}, "
+        f"channels={channels}, blocks={blocks}"
+    )
+    return model, image_size, device
+
+
+def enhance_frame(frame, model, image_size, device):
+    """Enhance a BGR frame with the trained grayscale low-light model."""
+    if frame is None:
+        raise ValueError("Received an empty frame for enhancement.")
+
+    if not USE_LOW_LIGHT_MODEL:
+        return frame.copy()
+
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    small = cv2.resize(
+        gray,
+        (image_size, image_size),
+        interpolation=cv2.INTER_LINEAR,
+    )
+    tensor = torch.from_numpy(small.copy()).float().div(255.0)
+    tensor = tensor.unsqueeze(0).unsqueeze(0).to(device)
+
+    with torch.no_grad():
+        enhanced = model(tensor)[0, 0].clamp(0.0, 1.0)
+
+    enhanced = (
+        enhanced.mul(255.0)
+        .round()
+        .byte()
+        .cpu()
+        .numpy()
+    )
+    enhanced = cv2.resize(
+        enhanced,
+        (frame.shape[1], frame.shape[0]),
+        interpolation=cv2.INTER_LINEAR,
+    )
+    return cv2.cvtColor(enhanced, cv2.COLOR_GRAY2BGR)
+
+
+def add_display_label(frame, text, color):
+    """Add a readable title bar to one side of the comparison window."""
+    output = frame.copy()
+    cv2.rectangle(output, (0, 0), (output.shape[1], 38), (0, 0, 0), -1)
+    cv2.putText(
+        output,
+        text,
+        (12, 27),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.75,
+        color,
+        2,
+        cv2.LINE_AA,
+    )
+    return output
+
+
 # ---------------------------------------------------------------------------
 # Main FPGA-processing application
 # ---------------------------------------------------------------------------
@@ -384,7 +498,7 @@ def main():
         raise FileNotFoundError(
             "Video file was not found:\n"
             f"{VIDEO_PATH}\n\n"
-            "Update VIDEO_PATH in predictfpga.py if necessary."
+            "Update VIDEO_PATH in predictfpga_zybo.py if necessary."
         )
 
     # Open the video file.
@@ -399,9 +513,15 @@ def main():
 
     ser = None
     unsafe_count = 0
+    enhancer = None
+    enhancer_image_size = None
+    enhancer_device = None
+
+    if USE_LOW_LIGHT_MODEL:
+        enhancer, enhancer_image_size, enhancer_device = load_low_light_model()
 
     try:
-        # Open the UART connection to the FPGA.
+        # Open the UART connection to the external USB-UART adapter.
         ser = serial.Serial(
             UART_PORT,
             BAUDRATE,
@@ -427,8 +547,18 @@ def main():
                 )
                 break
 
-            # Convert the frame into the 1024-byte FPGA packet.
-            packet = preprocess_frame(frame)
+            # Preserve the camera/video frame for the left side of the
+            # display. Only the enhanced frame is sent to the FPGA.
+            original_frame = frame.copy()
+            enhanced_frame = enhance_frame(
+                original_frame,
+                enhancer,
+                enhancer_image_size,
+                enhancer_device,
+            )
+
+            # Convert the enhanced frame into the 1024-byte FPGA packet.
+            packet = preprocess_frame(enhanced_frame)
 
             # Send one complete frame to the FPGA.
             bytes_written = ser.write(
@@ -550,21 +680,34 @@ def main():
                         255
                     )
 
-            # Draw the result on the original video frame.
+            # Draw the FPGA result only on the enhanced side.
             cv2.putText(
-                frame,
+                enhanced_frame,
                 overlay_text,
-                (20, 40),
+                (20, 78),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.8,
                 overlay_color,
                 2
             )
 
-            # Display the video and prediction.
+            # Display original and enhanced footage side by side. The
+            # enhanced side contains the FPGA prediction overlay.
+            original_display = add_display_label(
+                original_frame,
+                "Original",
+                (255, 255, 255),
+            )
+            enhanced_display = add_display_label(
+                enhanced_frame,
+                "Enhanced + FPGA inference",
+                overlay_color,
+            )
+            comparison = np.hstack((original_display, enhanced_display))
+
             cv2.imshow(
-                "FPGA Inference",
-                frame
+                "Original vs Enhanced - FPGA Inference",
+                comparison
             )
 
             # Press q to stop processing.
@@ -606,7 +749,7 @@ def main():
 
 # This guard allows:
 #
-#   python predictfpga.py
+#   python predictfpga_zybo.py
 #
 # to run the real FPGA application while allowing the mock E2E test to import
 # the helper functions without opening the video or serial port.

@@ -1,4 +1,3 @@
-import * as Device from 'expo-device';
 import {
     Alert,
     Platform,
@@ -8,7 +7,6 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AnimatedIcon } from '@/components/animated-icon';
-import { HintRow } from '@/components/hint-row';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { WebBadge } from '@/components/web-badge';
@@ -20,49 +18,27 @@ import {
 } from '@/constants/theme';
 import * as Notifications from 'expo-notifications';
 
-const FALL_SERVER_URL = 'http://192.168.1.72:50222';
+const FALL_SERVER_URL = 'http://10.112.33.89:50222';
+
 type AlertSound = {
     label: string;
-    file: string;
-    channelId: string;
+};
+
+type AlertLatency = {
+    eventId: number | null;
+    serverTriggeredAt: number | null;
+    appDetectedAt: number;
+    notificationScheduledAt: number | null;
 };
 
 const SOUND_OPTIONS: AlertSound[] = [
-    {
-        label: 'Red Alert',
-        file: 'red_alert.wav',
-        channelId: 'fall-alert-red-v4',
-    },
-    {
-        label: 'Metal Gear',
-        file: 'metal_gear.wav',
-        channelId: 'fall-alert-metal-gear',
-    },
-    {
-        label: 'Old Phone',
-        file: 'old_phone.wav',
-        channelId: 'fall-alert-old-phone',
-    },
-    {
-        label: 'Google Alert',
-        file: 'google_alert.wav',
-        channelId: 'fall-alert-google',
-    },
-    {
-        label: 'Suspicious',
-        file: 'suspicious.wav',
-        channelId: 'fall-alert-suspicious',
-    },
-    {
-        label: 'Emergency',
-        file: 'emergency.wav',
-        channelId: 'fall-alert-emergency',
-    },
-    {
-        label: 'Nuclear Bomb',
-        file: 'nuclear_bomb.wav',
-        channelId: 'fall-alert-nuclear',
-    },
+    { label: 'Red Alert' },
+    { label: 'Metal Gear' },
+    { label: 'Old Phone' },
+    { label: 'Google Alert' },
+    { label: 'Suspicious' },
+    { label: 'Emergency' },
+    { label: 'Nuclear Bomb' },
 ];
 
 Notifications.setNotificationHandler({
@@ -74,27 +50,27 @@ Notifications.setNotificationHandler({
     }),
 });
 
-async function showFallNotification(sound: AlertSound) {
-    const permission = await Notifications.requestPermissionsAsync();
+async function showFallNotification(
+    sound: AlertSound
+): Promise<number | null> {
+    const permission =
+        await Notifications.requestPermissionsAsync();
+
     if (permission.status !== 'granted') {
-        return;
-    }
-    if (Platform.OS === 'android') {
-        await Notifications.setNotificationChannelAsync(
-            sound.channelId,
-            {
-                name: `Fall Alerts - ${sound.label}`,
-                importance: Notifications.AndroidImportance.HIGH,
-                sound: sound.file,
-                vibrationPattern: [0, 500, 200, 500],
-            }
+        console.log(
+            'Notification permission was not granted.'
         );
+        return null;
     }
+
+    // No Android notification channel is created here.
+    // This avoids the Expo Go channel-manager error.
+    // Expo Go uses its fallback notification channel.
     await Notifications.scheduleNotificationAsync({
         content: {
             title: 'Fall Warning',
             body: 'A possible fall was detected.',
-            sound: sound.file,
+            sound: 'default',
         },
         trigger: {
             type:
@@ -102,9 +78,14 @@ async function showFallNotification(sound: AlertSound) {
                     .TIME_INTERVAL,
             seconds: 1,
             repeats: false,
-            channelId: sound.channelId,
         },
     });
+
+    console.log(
+        `Fall notification scheduled using ${sound.label}.`
+    );
+
+    return Date.now();
 }
 
 async function testFallAlert(sound: AlertSound) {
@@ -116,23 +97,90 @@ async function testFallAlert(sound: AlertSound) {
         }
     } catch (error) {
         console.error('Notification failed:', error);
+
         Alert.alert(
             'Notification error',
             String(error)
         );
     }
 }
+
 export default function HomeScreen() {
     const wasFalling = useRef(false);
-    const [selectedSoundIndex, setSelectedSoundIndex] = useState(0);
-    const selectedSound = SOUND_OPTIONS[selectedSoundIndex];
+    const latestAlert = useRef<AlertLatency | null>(null);
+
+    const [
+        selectedSoundIndex,
+        setSelectedSoundIndex,
+    ] = useState(0);
+
+    const selectedSound =
+        SOUND_OPTIONS[selectedSoundIndex];
+
+    const [latencyReport, setLatencyReport] = useState(
+        'No alert measured yet.'
+    );
+
     function changeSound() {
         setSelectedSoundIndex(
             (currentIndex) =>
                 (currentIndex + 1) % SOUND_OPTIONS.length
         );
     }
-    // Poll the Node server for a fall event every second.
+
+    useEffect(() => {
+        const subscription =
+            Notifications.addNotificationReceivedListener(
+                () => {
+                    const receivedAt = Date.now();
+                    const alert = latestAlert.current;
+
+                    if (!alert) {
+                        console.log(
+                            'Notification received, but no alert timing record exists.'
+                        );
+                        return;
+                    }
+
+                    const serverToApp = alert.serverTriggeredAt
+                        ? alert.appDetectedAt -
+                          alert.serverTriggeredAt
+                        : null;
+                    const appToSchedule =
+                        alert.notificationScheduledAt === null
+                            ? null
+                            : alert.notificationScheduledAt -
+                              alert.appDetectedAt;
+                    const appToNotification =
+                        receivedAt - alert.appDetectedAt;
+
+                    console.log(
+                        'MOBILE_NOTIFICATION_LATENCY',
+                        JSON.stringify({
+                            eventId: alert.eventId,
+                            serverToAppMs: serverToApp,
+                            appToScheduleMs: appToSchedule,
+                            appToNotificationMs:
+                                appToNotification,
+                            serverToNotificationMs:
+                                alert.serverTriggeredAt
+                                    ? receivedAt -
+                                      alert.serverTriggeredAt
+                                    : null,
+                        })
+                    );
+
+                    setLatencyReport(
+                        `Event ${alert.eventId ?? 'unknown'}: ` +
+                            `server→app ${serverToApp ?? '?'} ms, ` +
+                            `app→notification ${appToNotification} ms`
+                    );
+                }
+            );
+
+        return () => subscription.remove();
+    }, []);
+
     useEffect(() => {
         const checkFallStatus = async () => {
             try {
@@ -147,31 +195,78 @@ export default function HomeScreen() {
                 }
 
                 const data = await response.json();
+                const appDetectedAt = Date.now();
 
-                if (data.isFalling && !wasFalling.current) {
+                console.log(
+                    'Fall server response:',
+                    data
+                );
+
+                // Supports both possible server field names.
+                const isFalling = Boolean(
+                    data.isFalling ?? data.is_falling
+                );
+
+                if (
+                    isFalling &&
+                    !wasFalling.current
+                ) {
+                    // Set this before awaiting the notification
+                    // so the app does not repeatedly trigger it.
                     wasFalling.current = true;
 
-                    await showFallNotification();
-                    // Vibrate the phone without requiring expo-notifications
-                    // or a custom development build.
+                    const serverTriggeredAt = Number(
+                        data.triggeredAt ??
+                            data.triggered_at ??
+                            0
+                    ) || null;
+                    const eventId = Number(
+                        data.eventId ?? data.event_id ?? 0
+                    ) || null;
+
+                    latestAlert.current = {
+                        eventId,
+                        serverTriggeredAt,
+                        appDetectedAt,
+                        notificationScheduledAt: null,
+                    };
+
+                    const notificationScheduledAt =
+                        await showFallNotification(
+                            selectedSound
+                        );
+
+                    latestAlert.current.notificationScheduledAt =
+                        notificationScheduledAt;
+
+                    const serverToApp = serverTriggeredAt
+                        ? appDetectedAt - serverTriggeredAt
+                        : null;
+
+                    setLatencyReport(
+                        `Event ${eventId ?? 'unknown'}: ` +
+                            `server→app ${serverToApp ?? '?'} ms, ` +
+                            `notification scheduled`
+                    );
+
                     if (Platform.OS !== 'web') {
                         Vibration.vibrate([
-                            0,    // Start immediately
-                            500,  // Vibrate for 500 ms
-                            200,  // Pause for 200 ms
-                            500,  // Vibrate again for 500 ms
+                            0,
+                            500,
+                            200,
+                            500,
                         ]);
                     }
                 }
 
-                // Reset the detection flag after the server clears the alert.
-                // This allows a future fall event to trigger another warning.
-                if (!data.isFalling) {
+                // Allow another alert after the server
+                // clears the current fall state.
+                if (!isFalling) {
                     wasFalling.current = false;
                 }
             } catch (error) {
                 console.log(
-                    'Could not connect to fall server:',
+                    'Fall server or notification error:',
                     error
                 );
             }
@@ -180,7 +275,7 @@ export default function HomeScreen() {
         // Check immediately when the screen loads.
         checkFallStatus();
 
-        // Continue checking once per second.
+        // Continue checking every second.
         const timer = setInterval(
             checkFallStatus,
             1000
@@ -190,7 +285,7 @@ export default function HomeScreen() {
         return () => {
             clearInterval(timer);
         };
-    }, []);
+    }, [selectedSound]);
 
     return (
         <ThemedView style={styles.container}>
@@ -204,15 +299,22 @@ export default function HomeScreen() {
                     >
                         Choose a Notification Sound
                     </ThemedText>
+
+                    <ThemedText style={styles.latencyText}>
+                        {latencyReport}
+                    </ThemedText>
                 </ThemedView>
 
                 {Platform.OS === 'web' && <WebBadge />}
 
                 <Pressable
-                    onPress={() => testFallAlert(selectedSound)}
+                    onPress={() =>
+                        testFallAlert(selectedSound)
+                    }
                     style={({ pressed }) => [
                         styles.button,
-                        pressed && styles.buttonPressed,
+                        pressed &&
+                            styles.buttonPressed,
                     ]}
                 >
                     <ThemedText style={styles.buttonText}>
@@ -224,7 +326,8 @@ export default function HomeScreen() {
                     onPress={changeSound}
                     style={({ pressed }) => [
                         styles.button,
-                        pressed && styles.buttonPressed,
+                        pressed &&
+                            styles.buttonPressed,
                     ]}
                 >
                     <ThemedText style={styles.buttonText}>
@@ -253,7 +356,8 @@ const styles = StyleSheet.create({
         paddingHorizontal: Spacing.four,
         alignItems: 'center',
         gap: Spacing.three,
-        paddingBottom: BottomTabInset + Spacing.three,
+        paddingBottom:
+            BottomTabInset + Spacing.three,
         maxWidth: MaxContentWidth,
     },
 
@@ -274,13 +378,11 @@ const styles = StyleSheet.create({
         marginBottom: 30,
     },
 
-    stepContainer: {
-        gap: Spacing.three,
-        alignSelf: 'stretch',
-        paddingHorizontal: Spacing.three,
-        paddingVertical: Spacing.four,
-        borderRadius: Spacing.four,
-        marginBottom: 40,
+    latencyText: {
+        color: 'white',
+        textAlign: 'center',
+        fontSize: 14,
+        marginBottom: 12,
     },
 
     button: {

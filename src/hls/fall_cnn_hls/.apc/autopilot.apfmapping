@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<autopilotfilemapping:AutoPilotFileMapping xmlns:autopilotfilemapping="www.autoesl.com/autopilotfilemapping">
+  <source>
+    <originFiles name="biases.h" path="C:\Users\jmmat\Documents\fall_alert_zybo\group-project-test-branch\src\hls\fall_cnn_hls\src\biases.h"/>
+    <originFiles name="fall_cnn.cpp" path="C:\Users\jmmat\Documents\fall_alert_zybo\group-project-test-branch\src\hls\fall_cnn_hls\src\fall_cnn.cpp"/>
+    <originFiles name="fall_cnn.h" path="C:\Users\jmmat\Documents\fall_alert_zybo\group-project-test-branch\src\hls\fall_cnn_hls\src\fall_cnn.h"/>
+    <originFiles name="weights.h" path="C:\Users\jmmat\Documents\fall_alert_zybo\group-project-test-branch\src\hls\fall_cnn_hls\src\weights.h"/>
+  </source>
+  <testbench>
+    <originFiles name="hls_testbench_batch.cpp" path="C:\Users\jmmat\Documents\fall_alert_zybo\group-project-test-branch\src\hls\fall_cnn_hls\src\hls_testbench_batch.cpp"/>
+  </testbench>
+</autopilotfilemapping:AutoPilotFileMapping>
