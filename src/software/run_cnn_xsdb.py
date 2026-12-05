@@ -63,6 +63,12 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument("--limit", type=int, default=0)
+
+    parser.add_argument(
+    "--no-program",
+    action="store_true",
+    help="Do not reset or reprogram the FPGA; use the already programmed bitstream.",
+    )
     parser.add_argument(
         "--verify-all",
         action="store_true",
@@ -102,24 +108,32 @@ def build_tcl(
     rows: list[dict[str, str]],
     batch_dir: Path,
     verify_all: bool,
+    no_program: bool,
 ) -> str:
     lines = [
         "connect",
         'targets -set -filter {name =~ "ARM Cortex-A9 MPCore #0"}',
-        # Reset before programming; resetting afterward can clear the PL.
-        "rst -system",
-        "after 2000",
-        f"fpga -f {{{bitstream.as_posix()}}}",
-        f"source {{{ps7_init.as_posix()}}}",
-        "ps7_init",
-        "ps7_post_config",
+    ]
+
+    if not no_program:
+        lines.extend([
+            "rst -system",
+            "after 2000",
+            f"fpga -f {{{bitstream.as_posix()}}}",
+            f"source {{{ps7_init.as_posix()}}}",
+            "ps7_init",
+            "ps7_post_config",
+        ])
+
+    lines.extend([
         "configparams force-mem-access 1",
         'puts "XSDB_READY"',
-    ]
+    ])
 
     for image_number, row in enumerate(rows):
         image_path = (batch_dir / row["file"]).resolve()
         image = image_path.read_bytes()
+
         if len(image) != IMAGE_BYTES:
             raise ValueError(
                 f"{image_path}: expected 1024 bytes, found {len(image)}"
@@ -127,22 +141,22 @@ def build_tcl(
 
         lines.append(f'puts "IMAGE_BEGIN {row["file"]}"')
 
-        # One bulk write replaces 256 individual mwr commands.
         lines.append(
             f"mwr -force -size w -bin -file {{{image_path.as_posix()}}} "
             f"0x{IMAGE_BASE:08X} {IMAGE_WORDS}"
         )
 
-        # Verify all words for the first image by default. Full-batch readback
-        # is available but should not be used for normal performance testing.
         if image_number == 0 or verify_all:
             lines.append('puts "READBACK_BEGIN"')
+
             for word in range(IMAGE_WORDS):
                 address = IMAGE_BASE + word * 4
+
                 lines.extend([
                     f"set rb_{word} [mrd -force -value 0x{address:08X}]",
                     f'puts "READBACK_WORD {word} $rb_{word}"',
                 ])
+
             lines.append('puts "READBACK_END"')
 
         lines.extend([
@@ -235,11 +249,12 @@ def main() -> None:
         raise RuntimeError("No images selected.")
 
     tcl_text = build_tcl(
-        args.bitstream.resolve(),
-        args.ps7_init.resolve(),
-        rows,
-        batch_dir,
-        args.verify_all,
+    args.bitstream.resolve(),
+    args.ps7_init.resolve(),
+    rows,
+    batch_dir,
+    args.verify_all,
+    args.no_program,
     )
 
     with tempfile.NamedTemporaryFile(
