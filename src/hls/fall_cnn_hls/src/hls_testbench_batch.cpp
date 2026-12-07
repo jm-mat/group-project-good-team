@@ -19,7 +19,7 @@ namespace {
 
 constexpr int NUMBER_OF_CLASSES = 3;
 
-constexpr int MAX_IMAGES = 1;
+constexpr int MAX_IMAGES = 1000000;
 
 const char* MANIFEST_PATH =
     "../../../test_vectors/batch/manifest.csv";
@@ -140,9 +140,6 @@ int main() {
                       << std::flush;
         }
 
-        if (total_images >= MAX_IMAGES) {
-            break;
-        }
 
         if (hls_class == true_class) {
             hls_correct++;
@@ -153,6 +150,10 @@ int main() {
             if (hls_class == 2) {
                 unsafe_correct++;
             }
+        }
+
+        if (total_images >= MAX_IMAGES) {
+            break;
         }
 
         if (hls_class == python_class) {

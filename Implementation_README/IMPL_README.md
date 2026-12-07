@@ -115,7 +115,7 @@ Linux/macOS:
     pip install -r requirements.txt 
 
 6. Install mobile-app dependencies:
-    cd src/FPGA_Mobile_App
+    cd FPGA_App
     npm install
     cd ../..
 
@@ -123,7 +123,7 @@ Linux/macOS:
     src/software/cnn_bed_fall_detection.h5
 
 8. For the mobile demonstration, update the server URL in:
-    src/FPGA_Mobile_App/src/app/index.tsx
+    FPGA_App/src/app/index.tsx
 Set FALL_SERVER_URL to the computer's local Wi-Fi IP address.
 
 9. Update the FPGA serial port and server URL in:
@@ -149,19 +149,19 @@ Select a video when prompted. This mode performs inference using the Keras model
 
 Start the mobile-app server
 From the repository root:
-    node src/FPGA_Mobile_App/server/server.js
+    node FPGA_App/server/server.js
 
 The server listens on port 3000 by default.
 
 Start the Expo mobile application:
 Open a second terminal:
-    cd src/FPGA_Mobile_App
+    cd FPGA_App
     npx expo start --lan
 
 Open the project with Expo Go. The phone and computer must be connected to the same Wi-Fi network.
 
 Before starting the app, update FALL_SERVER_URL in:
-    src/FPGA_Mobile_App/src/app/index.tsx
+    FPGA_App/src/app/index.tsx
 
 Set it to the computer's local Wi-Fi address:
     const FALL_SERVER_URL = 'http://YOUR_COMPUTER_IP:3000';

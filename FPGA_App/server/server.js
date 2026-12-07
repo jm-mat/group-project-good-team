@@ -22,23 +22,29 @@ const server = http.createServer((request, response) => {
   }
 
   if (request.method === 'POST' && request.url === '/simulate-fall') {
-    const eventId = nextEventId++;
-    const triggeredAt = Date.now();
-    currentEvent = { eventId, triggeredAt };
-    isFalling = true;
+    // Consume the POST body before responding. This makes the endpoint
+    // reliable for Python urllib clients on Windows and for mobile clients.
+    request.on('data', () => {});
 
-    response.end(JSON.stringify({
-      success: true,
-      signal: 'is_falling',
-      eventId,
-      triggeredAt,
-    }));
+    request.on('end', () => {
+      const eventId = nextEventId++;
+      const triggeredAt = Date.now();
+      currentEvent = { eventId, triggeredAt };
+      isFalling = true;
 
-    setTimeout(() => {
-      if (currentEvent && currentEvent.eventId === eventId) {
-        isFalling = false;
-      }
-    }, 5000);
+      response.end(JSON.stringify({
+        success: true,
+        signal: 'is_falling',
+        eventId,
+        triggeredAt,
+      }));
+
+      setTimeout(() => {
+        if (currentEvent && currentEvent.eventId === eventId) {
+          isFalling = false;
+        }
+      }, 5000);
+    });
 
     return;
   }

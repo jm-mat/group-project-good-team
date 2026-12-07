@@ -48,6 +48,11 @@ USE_LOW_LIGHT_MODEL = True
 # Maximum time to wait for an FPGA response.
 TIMEOUT_SEC = 0.2
 
+# Mobile-server requests use a separate timeout. Network requests on the
+# host PC can take longer than an FPGA polling operation, especially on
+# Windows or when the server is running on another device over Wi-Fi.
+MOBILE_TIMEOUT_SEC = 2.0
+
 # Default test video included in the repository.
 # Change this path if using a different video.
 VIDEO_PATH = (
@@ -281,7 +286,7 @@ def notify_mobile_app(
     try:
         with urlopen(
             request,
-            timeout=TIMEOUT_SEC
+            timeout=MOBILE_TIMEOUT_SEC
         ) as response:
             response_body = (
                 response.read()

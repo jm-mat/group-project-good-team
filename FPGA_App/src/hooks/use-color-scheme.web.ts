@@ -8,7 +8,9 @@ export function useColorScheme() {
   const [hasHydrated, setHasHydrated] = useState(false);
 
   useEffect(() => {
-    setHasHydrated(true);
+  // This state update intentionally marks the client-side hydration step.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  setHasHydrated(true);
   }, []);
 
   const colorScheme = useRNColorScheme();

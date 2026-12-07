@@ -8,11 +8,11 @@ hardware_required: true
 
 setup:
   - "pip install -r requirements.txt"
-  - "cd src/FPGA_Mobile_App && npm install"
+  - "cd FPGA_App && npm install"
 
 build:
   - "python -m compileall -q src/software tests"
-  - "cd src/FPGA_Mobile_App && npm run lint"
+  - "cd FPGA_App && npm run lint"
 
 test:
   - "pytest tests/ -v"
@@ -25,7 +25,7 @@ mock_mode:
   available: true
   commands:
     - "pytest tests/test_mock_e2e.py -v"
-    - "node src/FPGA_Mobile_App/server/server.js"
+    - "node FPGA_App/server/server.js"
     - "python tests/mock_E2E.py http://localhost:3000"
 
 demo:
