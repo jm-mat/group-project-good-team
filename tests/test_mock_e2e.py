@@ -12,7 +12,7 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVER_DIR = ROOT / "src" / "FPGA_Mobile_App" / "server"
+SERVER_DIR = ROOT / "FPGA_App" / "server"
 
 
 def free_port():
